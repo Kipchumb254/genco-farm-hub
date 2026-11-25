@@ -1,0 +1,7 @@
+__pycache__
+**/__pycache__
+*.sqlite3
+.env*
+staticfiles
+.pytest_cache
+*export*.json

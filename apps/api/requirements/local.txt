@@ -1,0 +1,6 @@
+-r base.txt
+pytest==8.4.2
+pytest-django==4.11.1
+pytest-asyncio==1.2.0
+ruff==0.14.4
+factory-boy==3.3.3

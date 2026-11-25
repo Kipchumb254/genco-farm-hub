@@ -1,0 +1,15 @@
+{
+  "name": "genco-farm-hub",
+  "private": true,
+  "workspaces": [
+    "apps/mobile",
+    "packages/*"
+  ],
+  "scripts": {
+    "mobile": "npm run start -w @genco/mobile",
+    "gen:api": "npm run generate -w @genco/api-client",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test -w @genco/mobile"
+  }
+}
