@@ -383,7 +383,9 @@ class FarmerViewSet(ConditionalCacheMixin, viewsets.ReadOnlyModelViewSet):
         qs = super().get_queryset()
         ids = scope(self.request.user)
         params = self.request.query_params
-        registrations = Registration.objects.filter(farmer_id=OuterRef("pk"))
+        registrations = Registration.objects.filter(
+            farmer_id=OuterRef("pk"), is_legacy_fodder=False
+        )
         scoped = ids is not None or "programme" in params or "county" in params
         if ids is not None:
             registrations = registrations.filter(programme_id__in=ids)
@@ -411,30 +413,26 @@ class FarmerViewSet(ConditionalCacheMixin, viewsets.ReadOnlyModelViewSet):
         if allowed is not None and programme not in allowed:
             return Response([], headers=headers)
 
-        registrations = Registration.objects.filter(programme_id=programme)
+        if query.validated_data.get("farmer_type") == "fodder":
+            return self.fodder_search(request)
+
+        registrations = Registration.objects.filter(
+            programme_id=programme, is_legacy_fodder=False
+        )
         latest_update = FarmerUpdateRequest.objects.filter(
             registration_id=OuterRef("pk"), submitted_by=request.user
         ).order_by("-pk").values("status")[:1]
         latest = registrations.annotate(
             update_status=Subquery(latest_update)
         ).order_by("-date", "-pk")[:1]
-        farmer_type = query.validated_data.get("farmer_type")
         identifier = "".join(term.split())
         matches = (
             Q(national_id__iexact=identifier)
             if query.validated_data["exact_id"]
             else Q(name__icontains=term) | Q(national_id__istartswith=identifier)
         )
-        farmers = Farmer.objects.all()
-        if farmer_type:
-            fodder_membership = Exists(
-                FodderGroup.objects.filter(programme_id=programme, farmers=OuterRef("pk"))
-            )
-            farmers = farmers.filter(
-                fodder_membership if farmer_type == "fodder" else ~fodder_membership
-            )
         rows = (
-            farmers.filter(
+            Farmer.objects.filter(
                 Exists(registrations.filter(farmer_id=OuterRef("pk"))),
                 matches,
             )

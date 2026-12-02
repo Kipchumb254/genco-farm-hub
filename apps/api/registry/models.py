@@ -71,6 +71,7 @@ class Event(models.Model):
 
 
 class Registration(Event):
+    is_legacy_fodder = models.BooleanField(default=False)
     farmer = models.ForeignKey(
         Farmer, on_delete=models.CASCADE, related_name="registrations"
     )

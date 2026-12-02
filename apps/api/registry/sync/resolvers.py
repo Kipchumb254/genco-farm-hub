@@ -103,12 +103,19 @@ def resolve_farmer(payload, legacy_id=None, *, sequential=False, enrollment=Fals
         # Lock both identifiers in a stable order across concurrent enrollments.
         for key in sorted({identity, fields["phone"]} - {None, ""}):
             serialize_identity(key)
+        fodder_only = Farmer.objects.filter(
+            national_id=identity, foddergroup__isnull=False
+        ).exclude(registrations__is_legacy_fodder=False)
+        matched_fodder = fodder_only.first() if identity else None
+        if matched_fodder and matched_fodder.name.casefold().split() != fields["name"].casefold().split():
+            raise ValueError("The farmer ID and name do not match the existing fodder member.")
+        existing = Farmer.objects.exclude(pk=matched_fodder.pk) if matched_fodder else Farmer.objects.all()
         if (
             identity and (
-                Farmer.objects.filter(national_id=identity).exists()
+                existing.filter(national_id=identity).exists()
                 or FarmerIdHistory.objects.filter(old_id=identity).exists()
             )
-        ) or (fields["phone"] and Farmer.objects.filter(phone=fields["phone"]).exists()):
+        ) or (fields["phone"] and existing.filter(phone=fields["phone"]).exists()):
             raise ValueError("A farmer with these details has already been enrolled.")
     elif identity or fields["phone"] or legacy:
         serialize_identity(identity or fields["phone"] or legacy)

@@ -1,8 +1,11 @@
+from importlib import import_module
 from uuid import uuid4
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
+from django.db import connection
 from django.test import Client
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -12,6 +15,7 @@ from registry.models import (
     FarmerIdHistory,
     FarmerUpdateRequest,
     FodderGroup,
+    Offtake,
     Programme,
     Registration,
     Training,
@@ -75,7 +79,8 @@ def test_fodder_enrollment_is_atomic_and_idempotent():
     result = process_batch(user, device_id, [operation])[0]
     assert result["status"] == "created"
     group = FodderGroup.objects.get(pk=result["group_id"])
-    assert group.farmers.count() == Registration.objects.count() == 2
+    assert group.farmers.count() == 2
+    assert not Registration.objects.exists()
     assert group.details["total_acres"] == "200.25"
     assert group.details["model"] == "Sharing model"
     assert group.details["ward"] == "Waso"
@@ -84,6 +89,18 @@ def test_fodder_enrollment_is_atomic_and_idempotent():
         process_batch(user, device_id, [operation])[0]["status"] == "duplicate_replay"
     )
     assert FodderGroup.objects.count() == 1
+
+    dual_farmer = group.farmers.get(national_id="00001111")
+    placeholder = Registration.objects.create(
+        farmer=dual_farmer, programme=programme, date=group.date,
+        county=group.county, location=group.location,
+        details={"age": 31, "subcounty": "Samburu East", "ward": "Waso"},
+    )
+    migration = import_module("registry.migrations.0011_registration_legacy_fodder")
+    with connection.schema_editor() as editor:
+        migration.mark_fodder_placeholders(apps, editor)
+    placeholder.refresh_from_db()
+    assert placeholder.is_legacy_fodder
 
     livestock = Farmer.objects.create(name="Fictional Livestock", national_id="00002222")
     Registration.objects.create(farmer=livestock, programme=programme, date="2024-01-02")
@@ -99,7 +116,36 @@ def test_fodder_enrollment_is_atomic_and_idempotent():
             format="json",
         )
         assert response.status_code == 200
-        assert {row["name"] for row in response.json()} == expected
+        assert {
+            row["farmer"]["name"] if farmer_type == "fodder" else row["name"]
+            for row in response.json()
+        } == expected
+
+    dual = {
+        "client_id": uuid4(),
+        "type": "farmer.upsert",
+        "payload": {
+            "name": dual_farmer.name,
+            "national_id": dual_farmer.national_id,
+            "phone": dual_farmer.phone,
+            "registration": {
+                **field_context(programme), "date": group.date.isoformat(),
+                "details": {"sheep": 2},
+            },
+        },
+    }
+    assert process_batch(user, device_id, [dual])[0]["status"] == "matched_existing"
+    assert dual_farmer.registrations.get().details["sheep"] == 2
+    placeholder.refresh_from_db()
+    assert not placeholder.is_legacy_fodder
+    assert placeholder.client_id == dual["client_id"]
+    assert group.farmers.filter(pk=dual_farmer.pk).exists()
+    [match] = client.post(
+        "/api/v1/farmers/search/",
+        {"programme": programme.pk, "q": dual_farmer.national_id, "exact_id": True},
+        format="json",
+    ).json()
+    assert match["id"] == dual_farmer.pk
 
 
 def test_imported_fodder_member_update_only_applies_after_admin_approval():
@@ -141,10 +187,14 @@ def test_imported_fodder_member_update_only_applies_after_admin_approval():
             "field_context": field_context(programme),
             "name": "Fictional Revised Fodder Member",
             "age": 35,
-            "total_acres": "10.25",
         },
     }
     device = uuid4()
+    land_size_update = {
+        **operation, "client_id": uuid4(),
+        "payload": {**operation["payload"], "total_acres": "10.25"},
+    }
+    assert process_batch(officer, device, [land_size_update])[0]["status"] == "rejected"
     rejected_officer = account(programme, "other-fodder-officer")
     assert process_batch(rejected_officer, device, [{**operation, "client_id": uuid4()}])[0]["status"] == "rejected"
     result = process_batch(officer, device, [operation])[0]
@@ -164,7 +214,7 @@ def test_imported_fodder_member_update_only_applies_after_admin_approval():
     review_page = admin_client.get(reverse(
         "admin:registry_farmerupdaterequest_change", args=[result["update_request_id"]]
     ))
-    assert b"Group land size (acres)" in review_page.content
+    assert b"Group land size (acres)" not in review_page.content
     approval = admin_client.post(
         reverse("admin:registry_farmerupdaterequest_changelist"),
         {"action": "approve_updates", "_selected_action": [result["update_request_id"]], "index": "0"},
@@ -173,11 +223,11 @@ def test_imported_fodder_member_update_only_applies_after_admin_approval():
     assert admin_client.get(count_url).json() == {"pending": 0}
     [approved] = client.post(url, search, format="json").json()
     assert approved["farmer"]["name"] == "Fictional Revised Fodder Member"
-    assert approved["fodder"]["total_acres"] == "10.25"
+    assert approved["fodder"]["total_acres"] == "8.5"
     assert approved["fodder"]["age"] == "35"
     assert approved["update_status"] == "approved"
     group.refresh_from_db()
-    assert group.details["landSize"] == "10.25"
+    assert group.details["landSize"] == "8.5"
     assert group.details["totalAcresPasture"] == "4"
     assert not Registration.objects.filter(farmer=farmer).exists()
 
@@ -295,6 +345,31 @@ def test_search_and_update_are_scoped_and_prevent_stale_edits():
     )
     assert b"<th>Current</th><th>Proposed</th>" in review_page.content
     assert b"Fictional Revised" in review_page.content
+    sale = Offtake.objects.create(
+        farmer=farmer, programme=first, date="2024-01-02",
+        goats=[{"price": "810.50"}],
+    )
+    conflicting_farmer = Farmer.objects.create(
+        name="Different Farmer", national_id="00004321",
+    )
+    conflicting_sale = Offtake.objects.create(
+        farmer=conflicting_farmer, programme=first, date="2024-01-03",
+        goats=[{"price": "950.25"}],
+    )
+    page = admin_client.get(
+        reverse("admin:registry_farmerupdaterequest_change", args=[proposal.pk])
+    )
+    assert b"proposed ID and farmer name do not match" in page.content
+    assert b"810.50" in page.content
+    assert b"950.25" in page.content
+    with pytest.raises(ValueError, match="proposed ID and farmer name do not match"):
+        review_farmer_update(proposal.pk, reviewer, approve=True)
+    proposal.refresh_from_db()
+    assert proposal.status == FarmerUpdateRequest.Status.PENDING
+    conflicting_sale.refresh_from_db()
+    assert conflicting_sale.farmer_id == conflicting_farmer.pk
+    conflicting_farmer.national_id = "00009999"
+    conflicting_farmer.save(update_fields=["national_id"])
     other.is_staff = True
     other.save(update_fields=["is_staff"])
     scoped_admin = Client()
@@ -331,6 +406,9 @@ def test_search_and_update_are_scoped_and_prevent_stale_edits():
     farmer.refresh_from_db()
     assert farmer.name == "Fictional Revised"
     assert farmer.national_id == "00004321"
+    sale.refresh_from_db()
+    assert sale.farmer.national_id == "00004321"
+    assert sale.goats == [{"price": "810.50"}]
     assert FarmerIdHistory.objects.get(farmer=farmer).old_id == "00001234"
     assert registration.details["sheep"] == 10
     assert registration.date.isoformat() == "2024-01-02"

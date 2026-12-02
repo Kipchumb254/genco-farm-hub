@@ -90,6 +90,18 @@ def test_offtake_lookup_and_sync_use_configured_pricing():
     }
     batch = {"device_id": str(uuid4()), "operations": [operation]}
     sync = "/api/v1/sync/"
+    wrong_name = {
+        **operation,
+        "client_id": str(uuid4()),
+        "payload": {**operation["payload"], "farmer_name": "Different Farmer"},
+    }
+    rejected = client.post(
+        sync, {**batch, "operations": [wrong_name]}, format="json"
+    ).json()["results"][0]
+    assert rejected["status"] == "rejected"
+    assert "farmer ID and name do not match" in rejected["errors"][0]
+    assert not Offtake.objects.exists()
+    operation["payload"]["farmer_name"] = farmer.name
     assert (
         client.post(sync, batch, format="json").json()["results"][0]["status"]
         == "created"

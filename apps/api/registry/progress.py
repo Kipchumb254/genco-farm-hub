@@ -58,6 +58,7 @@ class MonthlyProgressView(GenericAPIView):
             Registration.objects.filter(
                 Exists(receipts.filter(client_id=OuterRef("client_id"))),
                 date__range=(month_start, today),
+                is_legacy_fodder=False,
             )
             .order_by("pk")
             .values_list("date", "farmer_id", "farmer__gender", "county", "location")

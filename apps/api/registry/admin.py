@@ -31,7 +31,9 @@ from .models import (
     Registration,
     Training,
 )
-from .sync.services import review_farmer_update
+from .sync.resolvers import national_id
+from .sync.services import farmer_names_match, review_farmer_update
+from .views import OfftakeHistoryRow
 
 admin.site.register(
     [
@@ -75,11 +77,11 @@ class FarmerUpdateRequestAdmin(admin.ModelAdmin):
     list_filter = ("status", UpdateProgrammeFilter)
     readonly_fields = (
         "registration", "fodder_group", "farmer", "submitted_by", "proposed_changes", "payload", "status",
-        "created_at", "reviewed_at", "reviewed_by",
+        "created_at", "reviewed_at", "reviewed_by", "offtake_comparison",
     )
     fields = (
         "farmer", "registration", "fodder_group", "submitted_by", "status", "proposed_changes",
-        "created_at", "reviewed_at", "reviewed_by", "payload",
+        "offtake_comparison", "created_at", "reviewed_at", "reviewed_by", "payload",
     )
     actions = ("approve_updates", "reject_updates")
 
@@ -141,8 +143,6 @@ class FarmerUpdateRequestAdmin(admin.ModelAdmin):
             group = obj.fodder_group
             if "age" in obj.payload:
                 changes.append(("Farmer age", group.member_age(farmer.pk), obj.payload["age"]))
-            if "total_acres" in obj.payload:
-                changes.append(("Group land size (acres)", group.land_size, obj.payload["total_acres"]))
         rows = format_html_join(
             "",
             "<tr><th scope='row'>{}</th><td>{}</td><td>{}</td></tr>",
@@ -162,6 +162,53 @@ class FarmerUpdateRequestAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+    @admin.display(description="Offtake history comparison")
+    def offtake_comparison(self, obj):
+        farmer = self.farmer(obj)
+        proposed_id = national_id(obj.payload.get("national_id"))
+        if not proposed_id or proposed_id == farmer.national_id:
+            return "No national ID change to compare."
+
+        proposed_name = obj.payload.get("name", farmer.name)
+        other = Farmer.objects.filter(national_id=proposed_id).first()
+        warning = "Verify that the proposed ID belongs to this farmer before approving."
+        if other:
+            if not farmer_names_match(other.name, proposed_name):
+                warning = "The proposed ID and farmer name do not match. Approval is blocked."
+            else:
+                warning = "The proposed ID is already assigned to another farmer record. Approval is blocked."
+
+        programme = self.programme(obj)
+
+        def history(identifier, owner):
+            rows = Offtake.objects.filter(programme=programme, farmer=owner).order_by("-date", "-pk") if owner else ()
+            sales = OfftakeHistoryRow(rows, many=True).data
+            body = format_html_join(
+                "",
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                (
+                    (sale["date"], sale["animal_type"] or "—", len(sale["goats"]), sale["total_price"] or "—")
+                    for sale in sales
+                ),
+            )
+            return format_html(
+                "<section><h3>{} · {}</h3>{}</section>",
+                identifier,
+                owner.name if owner else "No matching farmer",
+                format_html(
+                    "<table><thead><tr><th>Date</th><th>Animal type</th><th>Animals</th>"
+                    "<th>Total (KES)</th></tr></thead><tbody>{}</tbody></table>",
+                    body,
+                ) if body else "No offtake sales in this programme.",
+            )
+
+        return format_html(
+            "<p><strong>{}</strong></p><p>Sales in {}. After an approved ID correction, "
+            "all existing sales for the farmer follow the new ID.</p>"
+            "<div style='display:flex;flex-wrap:wrap;gap:1.5rem'>{}{}</div>",
+            warning, programme, history(farmer.national_id, farmer), history(proposed_id, other),
+        )
 
     def has_delete_permission(self, request, obj=None):
         return False

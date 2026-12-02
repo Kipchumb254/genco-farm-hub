@@ -201,10 +201,14 @@ def apply_operation(operation, user, resolved):
         if (
             farmer is None
             or not farmer.registrations.filter(
-                programme_id=fields["programme_id"]
+                programme_id=fields["programme_id"], is_legacy_fodder=False
             ).exists()
         ):
             raise ValueError("Farmer is unavailable in this programme.")
+        if "farmer_name" in payload and not farmer_names_match(
+            farmer.name, payload["farmer_name"]
+        ):
+            raise ValueError("The farmer ID and name do not match. Search for the farmer again.")
         goats = payload.get("goats", [])
         if not isinstance(goats, list) or any(
             not isinstance(goat, dict) for goat in goats
@@ -530,24 +534,16 @@ def enroll_fodder(payload, user, client_id):
                     farmer = Farmer.objects.select_for_update().get(pk=alias.farmer_id)
             if farmer is None:
                 raise ValueError("That Genco ID was not found. Check the ID or enter 0.")
-            created = False
         else:
-            farmer, created, _, _ = resolve_farmer(
+            farmer, _, _, _ = resolve_farmer(
                 {**person, "national_id": identity}, sequential=True
             )
+        if not farmer_names_match(farmer.name, person["name"]):
+            raise ValueError("The farmer ID and name do not match. Check the fodder member's details.")
         if farmer.pk in farmers:
             raise ValueError("The same farmer cannot be enrolled twice in one group.")
         farmers.add(farmer.pk)
         member_details.append({"farmer_id": farmer.pk, "age": age})
-        if not farmer.registrations.filter(
-            programme_id=fields["programme_id"]
-        ).exists():
-            register(farmer, fields, None, {**context, "age": age})
-            programme_event(
-                fields["programme_id"],
-                "farmer.created" if created else "farmer.updated",
-                farmer.pk,
-            )
 
     group = FodderGroup.objects.create(
         **fields,
@@ -575,10 +571,20 @@ def requested_national_id(payload):
     return identity
 
 
-def national_id_changed(farmer, identity):
+def farmer_names_match(current, entered):
+    return isinstance(entered, str) and current.casefold().split() == entered.casefold().split()
+
+
+def national_id_changed(farmer, identity, name, *, submit=False):
     changed = bool(identity and identity != farmer.national_id)
-    if changed and Farmer.objects.filter(national_id=identity).exclude(pk=farmer.pk).exists():
-        raise ValueError("That national ID is already assigned to a farmer.")
+    if changed:
+        other = Farmer.objects.filter(national_id=identity).exclude(pk=farmer.pk).first()
+        if other and not submit:
+            if not farmer_names_match(other.name, name):
+                raise ValueError("The proposed ID and farmer name do not match. Verify both records before approval.")
+            raise ValueError("The proposed ID is already assigned to another farmer record.")
+        if FarmerIdHistory.objects.filter(old_id__iexact=identity).exclude(farmer=farmer).exists():
+            raise ValueError("The proposed ID belongs to another farmer's ID history.")
     return changed
 
 
@@ -610,6 +616,7 @@ def update_farmer(payload, user, *, submit=False, submitted_by=None):
             pk=registration_id,
             farmer_id=farmer_id,
             programme_id=context_fields["programme_id"],
+            is_legacy_fodder=False,
         )
         .first()
     )
@@ -631,7 +638,9 @@ def update_farmer(payload, user, *, submit=False, submitted_by=None):
             "This farmer changed after you opened the form. Search again before updating."
         )
 
-    identity_changed = national_id_changed(farmer, identity)
+    identity_changed = national_id_changed(
+        farmer, identity, person.get("name", farmer.name), submit=submit
+    )
 
     submitted = payload.get("registration")
     if not isinstance(submitted, dict):
@@ -707,9 +716,8 @@ def update_fodder_farmer(payload, user, *, submit=False, submitted_by=None):
     if payload.keys() - {
         "field_context", "farmer_id", "fodder_group_id", "farmer_updated_at",
         "fodder_updated_at", "name", "gender", "national_id", "phone", "age",
-        "total_acres",
     }:
-        raise ValueError("Fodder updates are limited to farmer details and group land size.")
+        raise ValueError("Fodder updates are limited to farmer details. Group land size cannot be changed here.")
     fields, _ = field_context(payload.get("field_context"), user)
     farmer_id, group_id = payload.get("farmer_id"), payload.get("fodder_group_id")
     if type(farmer_id) is not int or type(group_id) is not int:
@@ -730,14 +738,15 @@ def update_fodder_farmer(payload, user, *, submit=False, submitted_by=None):
         version = payload.get(key)
         if not isinstance(version, str) or parse_datetime(version) != record.updated_at:
             raise ValueError("This fodder record changed. Search again before updating.")
-    identity_changed = national_id_changed(farmer, identity)
+    identity_changed = national_id_changed(
+        farmer, identity, person.get("name", farmer.name), submit=submit
+    )
     has_age = "age" in payload
     age = payload.get("age")
     if has_age and (type(age) is not int or not 0 <= age <= 130):
         raise ValueError("Enter a valid age for the fodder farmer.")
-    acres = fodder_acres(payload["total_acres"]) if "total_acres" in payload else None
-    if not (person or identity_changed or has_age or acres is not None):
-        raise ValueError("Change a farmer detail or land size before submitting.")
+    if not (person or identity_changed or has_age):
+        raise ValueError("Change a farmer detail before submitting.")
     if submit:
         proposal = FarmerUpdateRequest.objects.create(
             fodder_group=group, fodder_farmer=farmer, submitted_by=user, payload=payload,
@@ -757,11 +766,7 @@ def update_fodder_farmer(payload, user, *, submit=False, submitted_by=None):
             members.append({"farmer_id": farmer_id, "age": age})
         else:
             member["age"] = age
-    if acres is not None:
-        group.details["total_acres"] = acres
-        if "landSize" in group.details:
-            group.details["landSize"] = acres
-    if has_age or acres is not None:
+    if has_age:
         group.save(update_fields=["details", "updated_at"])
     programme_event(group.programme_id, "farmer.updated", farmer.pk)
 
@@ -839,8 +844,13 @@ def register(farmer, fields, client_id, details, *, initial_details=None):
             "details": {**(initial_details or {}), **details},
         },
     )
-    if details and not created:
-        updated_details = {**registration.details, **details}
+    promoted = registration.is_legacy_fodder and initial_details is not None
+    if (details or promoted) and not created:
+        updated_details = (
+            {**(initial_details or {}), **details}
+            if registration.is_legacy_fodder
+            else {**registration.details, **details}
+        )
         if "registeredAt" in registration.details:
             updated_details["registeredAt"] = registration.details["registeredAt"]
         changes = {
@@ -848,6 +858,8 @@ def register(farmer, fields, client_id, details, *, initial_details=None):
             "location": fields["location"],
             "details": updated_details,
         }
+        if promoted:
+            changes.update(is_legacy_fodder=False, client_id=client_id)
         changed = [
             field
             for field, value in changes.items()
@@ -857,7 +869,7 @@ def register(farmer, fields, client_id, details, *, initial_details=None):
             for field in changed:
                 setattr(registration, field, changes[field])
             registration.save(update_fields=[*changed, "updated_at"])
-    return registration, created
+    return registration, created or promoted
 
 
 def replay(record, user, device_id):
