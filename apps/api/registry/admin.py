@@ -211,7 +211,20 @@ class FarmerUpdateRequestAdmin(admin.ModelAdmin):
         )
 
     def has_delete_permission(self, request, obj=None):
-        return False
+        match = request.resolver_match
+        return bool(
+            request.user.is_superuser
+            and match
+            and match.namespace == self.admin_site.name
+            and match.url_name in {
+                "registry_farmer_delete",
+                "registry_farmer_changelist",
+                "registry_foddergroup_delete",
+                "registry_foddergroup_changelist",
+                "registry_registration_delete",
+                "registry_registration_changelist",
+            }
+        )
 
     @admin.display(description="Farmer")
     def farmer(self, obj):
