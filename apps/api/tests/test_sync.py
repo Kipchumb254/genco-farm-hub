@@ -54,6 +54,40 @@ def test_replays_and_duplicate_national_id():
     assert SyncReceipt.objects.count() == 2
 
 
+def test_registration_preserves_the_first_timestamp_and_checks_nairobi_date():
+    programme = Programme.objects.create(name="TEST")
+    user = user_for(programme)
+    device = uuid4()
+
+    def operation(timestamp):
+        op = farmer_op(programme)
+        op["payload"]["registration"].update(
+            county="Samburu",
+            subcounty="Samburu East",
+            ward="Waso",
+            location="Lerata",
+            details={"registeredAt": timestamp},
+        )
+        return op
+
+    original = "2024-01-01T22:00:00.000Z"
+    result = process_batch(
+        user,
+        device,
+        [
+            operation("2024-01-01T19:59:00.000Z"),
+            operation(original),
+            operation("2024-01-02T06:00:00.000Z"),
+        ],
+    )
+    assert [row["status"] for row in result] == [
+        "rejected",
+        "created",
+        "rejected",
+    ]
+    assert Registration.objects.get().details["registeredAt"] == original
+
+
 def test_generated_and_phone_name_match():
     programme = Programme.objects.create(name="TEST")
     user = user_for(programme)
@@ -61,12 +95,13 @@ def test_generated_and_phone_name_match():
         user,
         uuid4(),
         [
-            farmer_op(programme, None, phone="+254 700 000 001"),
+            farmer_op(programme, "0", phone="+254 700 000 001"),
             farmer_op(programme, "N/A", phone="0700 000 001", name="Example Other"),
             farmer_op(programme, None, phone="0700000001", name="Different Person"),
         ],
     )
-    assert first["national_id"].startswith("GEN-")
+    assert first["national_id"] == "GENC0001"
+    assert third["national_id"] == "GENC0002"
     assert second["farmer_id"] == first["farmer_id"]
     assert second["matched_by"] == "phone_name"
     assert third["farmer_id"] != first["farmer_id"]
@@ -184,3 +219,130 @@ def test_invalid_operation_does_not_reject_batch():
         "rejected",
         "created",
     ]
+
+
+def test_mobile_registration_requires_and_persists_field_settings():
+    programme = Programme.objects.create(name="TEST")
+    user = user_for(programme)
+    bad = farmer_op(programme)
+    bad["payload"]["registration"]["details"] = {"sheep": 3}
+    good = farmer_op(programme)
+    good["payload"]["registration"].update(
+        county="Example County",
+        subcounty="Example Subcounty",
+        ward="Example Ward",
+        location="Example Location",
+        details={"sheep": 3, "goats": {"male": 1, "female": 2, "total": 3}},
+    )
+    device = uuid4()
+    results = process_batch(user, device, [bad, good])
+    assert [row["status"] for row in results] == ["rejected", "created"]
+    assert Registration.objects.get().details == {
+        "bucksServed": 0,
+        "maleBreeds": "0",
+        "femaleBreeds": "0",
+        "newBreedsMale": "0",
+        "newBreedsFemale": "0",
+        "tugNumber": "0",
+        "sheep": 3,
+        "goats": {"male": 1, "female": 2, "total": 3},
+        "subcounty": "Example Subcounty",
+        "ward": "Example Ward",
+    }
+    assert process_batch(user, device, [good])[0]["status"] == "duplicate_replay"
+    assert Registration.objects.count() == 1
+
+
+def test_full_mobile_livestock_enrollment_persists_through_sync_api():
+    programme = Programme.objects.create(name="TEST")
+    user = user_for(programme)
+    client = APIClient()
+    client.force_authenticate(user)
+    operation = farmer_op(programme, gender="Female", phone="0700000001")
+    answers = {
+        "age": 42,
+        "householdRole": "Household Head",
+        "registeringAs": "Women-only group",
+        "groupName": "Example Group",
+        "goats": {"male": 2, "female": 3, "total": 5},
+        "ageDistribution": {"1-4": 0, "5-8": 2, "8+": 3},
+        "sheep": 0,
+        "cattle": 4,
+        "vaccinated": True,
+        "vaccines": ["PPR", "CCPP"],
+        "vaccinationDate": "2024-01-01",
+        "dewormed": True,
+        "dewormingDate": "2024-01-01",
+        "animalManager": "Farmer",
+        "livestockOwnership": "Joint",
+        "saleDecision": "Joint",
+        "offtakerNegotiator": "Farmer",
+        "incomeControl": "Joint",
+        "livestockInsurance": "No",
+        "marketInformation": "Yes",
+        "trainingInterest": "Yes",
+        "registeredAt": "2024-01-02T07:30:00.000Z",
+    }
+    operation["payload"]["registration"].update(
+        county="Samburu",
+        subcounty="Samburu North",
+        ward="Example Ward",
+        location="Example Location",
+        details=answers,
+    )
+
+    response = client.post(
+        "/api/v1/sync/",
+        {"device_id": uuid4(), "operations": [operation]},
+        format="json",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["results"][0]["status"] == "created"
+    registration = Registration.objects.select_related("farmer").get()
+    assert registration.farmer.national_id == "00001111"
+    assert registration.farmer.name == "Example Farmer"
+    assert registration.farmer.gender == "Female"
+    assert registration.farmer.phone == "0700000001"
+    assert registration.programme_id == programme.pk
+    assert registration.date.isoformat() == "2024-01-02"
+    assert registration.county == "Samburu"
+    assert registration.location == "Example Location"
+    assert registration.details == {
+        **answers,
+        "subcounty": "Samburu North",
+        "ward": "Example Ward",
+        "bucksServed": 0,
+        "maleBreeds": "0",
+        "femaleBreeds": "0",
+        "newBreedsMale": "0",
+        "newBreedsFemale": "0",
+        "tugNumber": "0",
+    }
+
+
+def test_livestock_enrollment_rejects_duplicate_id_or_phone_on_sync():
+    programme = Programme.objects.create(name="TEST")
+    user = user_for(programme)
+
+    def enrollment(identity, phone):
+        op = farmer_op(programme, identity, phone=phone)
+        op["payload"]["registration"].update(
+            county="Kirinyaga", subcounty="Example", ward="Example", location="Example"
+        )
+        return op
+
+    operations = [
+        enrollment("00001111", "0700000001"),
+        enrollment("00001111", "0700000002"),
+        enrollment("00002222", "+254 700 000 001"),
+        enrollment("0", "0"),
+        enrollment("0", "0"),
+    ]
+    results = process_batch(user, uuid4(), operations)
+    assert [row["status"] for row in results] == [
+        "created", "rejected", "rejected", "created", "created"
+    ]
+    for row in results[1:3]:
+        assert row["errors"] == ["A farmer with these details has already been enrolled."]
+    assert Farmer.objects.count() == Registration.objects.count() == 3

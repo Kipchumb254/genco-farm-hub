@@ -37,6 +37,10 @@ class Farmer(models.Model):
         return self.name
 
 
+class FarmerIdSequence(models.Model):
+    last_number = models.PositiveBigIntegerField(default=0)
+
+
 class FarmerIdHistory(models.Model):
     farmer = models.ForeignKey(Farmer, on_delete=models.CASCADE)
     old_id = models.CharField(max_length=20, db_index=True)
@@ -84,12 +88,185 @@ class Offtake(Event):
     goats = models.JSONField(default=list, blank=True)
 
 
+class FarmerUpdateRequest(models.Model):
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        REJECTED = "rejected", "Rejected"
+
+    registration = models.ForeignKey(Registration, null=True, blank=True, on_delete=models.CASCADE)
+    fodder_group = models.ForeignKey("FodderGroup", null=True, blank=True, on_delete=models.CASCADE)
+    fodder_farmer = models.ForeignKey(Farmer, null=True, blank=True, on_delete=models.CASCADE)
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    payload = models.JSONField()
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+",
+        null=True, blank=True,
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(registration__isnull=False, fodder_group__isnull=True, fodder_farmer__isnull=True)
+                    | models.Q(registration__isnull=True, fodder_group__isnull=False, fodder_farmer__isnull=False)
+                ),
+                name="farmer_update_request_has_one_target",
+            )
+        ]
+
+
 class AnimalHealthActivity(Event):
     farmers = models.ManyToManyField(Farmer, blank=True)
 
 
 class FodderGroup(Event):
     farmers = models.ManyToManyField(Farmer, blank=True)
+
+    def __str__(self):
+        return str(self.details.get("name") or f"Fodder group #{self.pk}")
+
+    @property
+    def land_size(self):
+        return self.details.get("total_acres", self.details.get("landSize"))
+
+    def member_age(self, farmer_id):
+        return next(
+            (member.get("age") for member in self.details.get("members", [])
+             if isinstance(member, dict) and member.get("farmer_id") == farmer_id),
+            None,
+        )
+
+    @staticmethod
+    def new_growing_cycle():
+        return {
+            "land_preparation_date": "N/A",
+            "planting_date": "N/A",
+            "harvesting_date": "N/A",
+            "yields": "N/A",
+        }
+
+
+class Training(Event):
+    officer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    topic = models.CharField(max_length=250)
+    end_date = models.DateField()
+    male_farmers = models.PositiveIntegerField()
+    female_farmers = models.PositiveIntegerField()
+    youth_farmers = models.PositiveIntegerField()
+    adult_farmers = models.PositiveIntegerField()
+
+    @property
+    def total_farmers(self):
+        return self.male_farmers + self.female_farmers
+
+    def __str__(self):
+        return self.topic
+
+
+class Requisition(Event):
+    class Status(models.TextChoices):
+        SUBMITTED = "submitted", "Submitted"
+        APPROVED = "approved", "Approved"
+        AUTHORIZED = "authorized", "Authorized"
+        COMPLETED = "completed", "Completed"
+
+    status = models.CharField(
+        max_length=12, choices=Status.choices, default=Status.SUBMITTED, editable=False
+    )
+    workflow = models.JSONField(default=list, editable=False)
+
+    class Meta(Event.Meta):
+        abstract = True
+
+
+class PerDiemRequisition(Requisition):
+    employee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    employee_name = models.CharField(max_length=305)
+    official_phone = models.CharField(max_length=24)
+    origin = models.CharField(max_length=150)
+    destination = models.CharField(max_length=150)
+    end_date = models.DateField()
+    purpose = models.CharField(max_length=1000)
+    items = models.JSONField(default=list)
+    total = models.DecimalField(max_digits=18, decimal_places=2)
+
+    def __str__(self):
+        return f"{self.employee_name}: {self.origin} to {self.destination}"
+
+
+class FuelRequisition(Requisition):
+    employee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    official_phone = models.CharField(max_length=24)
+    last_reading = models.PositiveIntegerField()
+    current_reading = models.PositiveIntegerField()
+    amount = models.DecimalField(max_digits=11, decimal_places=2)
+    purpose = models.CharField(max_length=1000)
+    receipt = models.BinaryField()
+    receipt_type = models.CharField(max_length=16)
+
+    def __str__(self):
+        return f"{self.employee} - {self.date}"
+
+
+class AnimalType(models.TextChoices):
+    GOAT = "goat", "Goats"
+    SHEEP = "sheep", "Sheep"
+    CATTLE = "cattle", "Cattle"
+
+
+class LivestockOrder(models.Model):
+    programme = models.ForeignKey(Programme, on_delete=models.PROTECT)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    animal = models.CharField(max_length=6, choices=AnimalType.choices)
+    quantity = models.PositiveIntegerField()
+    remaining = models.PositiveIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    client_id = models.UUIDField(unique=True, editable=False)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gt=0, remaining__lte=models.F("quantity")),
+                name="livestock_order_valid_balance",
+            )
+        ]
+
+    def __str__(self):
+        return f"Order #{self.pk} - {self.get_animal_display()}"
+
+
+class LivestockSubmission(Event):
+    officer = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    order = models.ForeignKey(
+        LivestockOrder, on_delete=models.PROTECT, null=True, blank=True
+    )
+    animal = models.CharField(max_length=6, choices=AnimalType.choices)
+    quantity = models.PositiveIntegerField()
+    feedback = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Event.Meta):
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gt=0),
+                name="livestock_submission_positive_quantity",
+            ),
+        ]
+
+
+class OfftakePricing(models.Model):
+    price_per_kg = models.DecimalField(max_digits=10, decimal_places=2)
+    carcass_ratio = models.DecimalField(max_digits=5, decimal_places=2)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name_plural = "offtake pricing"
 
 
 class Attendance(Event):

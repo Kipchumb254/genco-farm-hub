@@ -8,6 +8,13 @@ from .models import User
 class GencoUserAdmin(UserAdmin):
     fieldsets = (
         *UserAdmin.fieldsets,
-        ("Genco", {"fields": ("role", "phone", "programmes")}),
+        ("Genco", {"fields": ("role", "phone", "programmes", "assigned_counties")}),
+    )
+    add_fieldsets = (
+        *UserAdmin.add_fieldsets,
+        (
+            "Genco",
+            {"fields": ("first_name", "last_name", "phone", "role", "programmes", "assigned_counties")},
+        ),
     )
     filter_horizontal = (*UserAdmin.filter_horizontal, "programmes")

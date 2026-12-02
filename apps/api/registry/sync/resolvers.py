@@ -3,6 +3,7 @@ import secrets
 
 from django.core.cache import caches
 from django.db import IntegrityError, connection, transaction
+from django.db.models import F
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import is_aware
 
@@ -11,6 +12,7 @@ from registry.models import (
     Attendance,
     Farmer,
     FarmerIdHistory,
+    FarmerIdSequence,
     FodderGroup,
     ImportedFarmer,
     Offtake,
@@ -29,7 +31,7 @@ def phone_number(value):
     digits = re.sub(r"\D", "", str(value or ""))
     if digits.startswith("254"):
         digits = "0" + digits[3:]
-    return digits if re.fullmatch(r"07[0-9]{8}", digits) else ""
+    return digits if re.fullmatch(r"0[17][0-9]{8}", digits) else ""
 
 
 def tokens(name):
@@ -61,7 +63,31 @@ def generated_farmer(fields):
 
 
 @transaction.atomic
-def resolve_farmer(payload, legacy_id=None):
+def reserve_farmer_ids(count):
+    if count < 1:
+        return []
+    sequence, _ = FarmerIdSequence.objects.get_or_create(pk=1)
+    sequence = FarmerIdSequence.objects.select_for_update().get(pk=sequence.pk)
+    FarmerIdSequence.objects.filter(pk=sequence.pk).update(
+        last_number=F("last_number") + count
+    )
+    sequence.refresh_from_db(fields=["last_number"])
+    first = sequence.last_number - count + 1
+    ids = [f"GENC{number:04d}" for number in range(first, sequence.last_number + 1)]
+    if len(ids[-1]) > Farmer._meta.get_field("national_id").max_length:
+        raise ValueError("Generated farmer ID exceeds the permitted length.")
+    return ids
+
+
+@transaction.atomic
+def sequential_farmer(fields):
+    return Farmer.objects.create(
+        national_id=reserve_farmer_ids(1)[0], id_is_generated=True, **fields
+    )
+
+
+@transaction.atomic
+def resolve_farmer(payload, legacy_id=None, *, sequential=False, enrollment=False):
     identity = national_id(payload.get("national_id"))
     raw_legacy = str(legacy_id or "").strip().upper()
     legacy = (
@@ -73,7 +99,18 @@ def resolve_farmer(payload, legacy_id=None):
     fields["phone"] = phone_number(payload.get("phone"))
     if len(fields["name"]) > 200 or len(fields["gender"]) > 20:
         raise ValueError("Name or gender exceeds the allowed length.")
-    if identity or fields["phone"] or legacy:
+    if enrollment:
+        # Lock both identifiers in a stable order across concurrent enrollments.
+        for key in sorted({identity, fields["phone"]} - {None, ""}):
+            serialize_identity(key)
+        if (
+            identity and (
+                Farmer.objects.filter(national_id=identity).exists()
+                or FarmerIdHistory.objects.filter(old_id=identity).exists()
+            )
+        ) or (fields["phone"] and Farmer.objects.filter(phone=fields["phone"]).exists()):
+            raise ValueError("A farmer with these details has already been enrolled.")
+    elif identity or fields["phone"] or legacy:
         serialize_identity(identity or fields["phone"] or legacy)
     farmers = Farmer.objects.select_for_update()
     if identity:
@@ -113,7 +150,8 @@ def resolve_farmer(payload, legacy_id=None):
                 defaults={**fields, "id_is_generated": not identity},
             )
             return farmer, created, None if created else "national_id", created
-        return generated_farmer(fields), True, None, True
+        allocate = sequential_farmer if sequential else generated_farmer
+        return allocate(fields), True, None, True
     if legacy and farmer.national_id != legacy:
         FarmerIdHistory.objects.get_or_create(farmer=farmer, old_id=legacy)
     timestamp = payload.get("updated_at")

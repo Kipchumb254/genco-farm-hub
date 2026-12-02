@@ -1,0 +1,17 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block messages %}
+  {{ block.super }}
+  {% if perms.registry.change_farmerupdaterequest %}
+    <div aria-live="polite">
+      <ul class="messagelist" hidden id="farmer-update-notification"
+          data-count-url="{% url 'admin:registry_farmerupdaterequest_pending_count' %}">
+        <li class="warning">
+          <a href="{% url 'admin:registry_farmerupdaterequest_changelist' %}?status__exact=pending"></a>
+        </li>
+      </ul>
+    </div>
+    <script src="{% static 'registry/farmer-update-notifications.js' %}" defer></script>
+  {% endif %}
+{% endblock %}
