@@ -1,4 +1,4 @@
-.PHONY: up down migrate makemigrations superuser test-api lint gen-api mobile bench import-firebase
+.PHONY: up down migrate makemigrations superuser test-api lint gen-api mobile dashboard bench
 PYTHON ?= python
 
 up:
@@ -29,8 +29,8 @@ gen-api:
 mobile:
 	npm run mobile
 
+dashboard:
+	npm --prefix apps/web-frontend run build
+
 bench:
 	cd apps/api && $(PYTHON) manage.py bench
-
-import-firebase:
-	cd apps/api && $(PYTHON) manage.py import_firebase "$(abspath $(FILE))"

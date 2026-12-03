@@ -2,7 +2,7 @@
   "name": "genco-farm-hub",
   "private": true,
   "workspaces": [
-    "apps/mobile",
+    "mobile",
     "packages/*"
   ],
   "scripts": {

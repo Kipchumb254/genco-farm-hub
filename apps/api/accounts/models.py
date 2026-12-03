@@ -21,6 +21,10 @@ class User(AbstractUser):
         EXECUTIVE = "executive", "Executive"
 
     role = models.CharField(max_length=20, choices=Role.choices, default=Role.FIELD)
+    # Usernames remain internal identifiers for Django administration and
+    # backwards compatibility. Interactive authentication uses email only.
+    email = models.EmailField("email address", unique=True, null=True, blank=True)
+    REQUIRED_FIELDS = ["email"]
     phone = models.CharField(max_length=24, blank=True)
     programmes = models.ManyToManyField("registry.Programme", blank=True)
     assigned_counties = models.JSONField(
@@ -34,6 +38,10 @@ class User(AbstractUser):
     @property
     def global_programmes(self):
         return self.is_superuser or self.role in {self.Role.ADMIN, self.Role.EXECUTIVE}
+
+    def save(self, *args, **kwargs):
+        self.email = self.email.strip().casefold() if self.email else None
+        return super().save(*args, **kwargs)
 
     def can_update_farmer_in(self, county):
         county = county.strip().casefold()

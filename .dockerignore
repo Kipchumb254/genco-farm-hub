@@ -1,0 +1,9 @@
+.git
+venv
+.venv
+**/node_modules
+**/staticfiles
+**/dashboard_dist
+gencofarm-realtime1.backup
+*.sqlite3
+*.log

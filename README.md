@@ -1,12 +1,13 @@
 # Genco Farm Hub
 
-Django and Expo share one workspace. Run them in separate terminals. Django provides the JSON API, WebSockets, and Django admin. Expo runs the Android and iOS app.
+Django provides the JSON API, WebSockets, Django admin, and the compiled web dashboard. Expo remains available for Android and iOS.
 
 | Path | Purpose |
 | --- | --- |
 | `apps/api` | Django, DRF, Channels, registry, migrations, tests, and Railway configuration |
-| `apps/mobile` | Expo Router, login and status screens, SQLite storage, and sync |
+| `mobile` | Independent Expo app for Android and iOS deployment |
 | `packages/api-client` | OpenAPI-generated TypeScript client |
+| `apps/web-frontend` | React dashboard, built into Django static files |
 
 ## Run locally on Windows
 
@@ -23,31 +24,28 @@ cd apps/api
 ..\..\.venv\Scripts\python.exe manage.py runserver 0.0.0.0:8000
 ```
 
-To use PostgreSQL and Redis with the same native Django process, first run `docker compose up -d db redis` from the workspace root and copy the root `.env.example` to `.env`. For a containerized Django process, run `docker compose up -d --build` from the root. Its API service runs migrations on startup. Set `DJANGO_SETTINGS_MODULE=config.settings.local` if launching Daphne directly in development.
+To use PostgreSQL and Redis with the same native Django process, first run `docker compose up -d db redis` from the workspace root and copy the root `.env.example` to `.env`. Keep `DJANGO_SETTINGS_MODULE=config.settings.local` for local work. For a containerized Django process, run `docker compose up -d --build` from the root. Its API service runs migrations on startup.
+
+Build the web dashboard from the workspace root:
+
+```powershell
+npm.cmd --prefix apps/web-frontend ci
+npm.cmd --prefix apps/web-frontend run build
+```
+
+Open `http://localhost:8000` after Django starts. The dashboard and API use the same origin; the Docker build compiles the dashboard automatically.
 
 **Terminal 2 · Expo**, from the workspace root
 
 ```powershell
 npm.cmd ci
-Copy-Item apps/mobile/.env.example apps/mobile/.env
+Copy-Item mobile/.env.example mobile/.env
 npm.cmd run mobile
 ```
 
-The example API URL reaches the host from an Android emulator at `10.0.2.2`. Use `http://localhost:8000` for an iOS simulator. For a physical phone, set `EXPO_PUBLIC_API_URL` in `apps/mobile/.env` to the computer's LAN address, for example `http://192.168.1.10:8000`, and connect both devices to the same network. Allow TCP 8000 through the host firewall if prompted. Use the matching Expo Go or a development build for SDK 58. Local HTTP on Android development builds may require cleartext traffic to be enabled in their native configuration.
+The example API URL reaches the host from an Android emulator at `10.0.2.2`. Use `http://localhost:8000` for an iOS simulator. For a physical phone, set `EXPO_PUBLIC_API_URL` in `mobile/.env` to the computer's LAN address, for example `http://192.168.1.10:8000`, and connect both devices to the same network. Allow TCP 8000 through the host firewall if prompted. Use the matching Expo Go or a development build for SDK 58. Local HTTP on Android development builds may require cleartext traffic to be enabled in their native configuration.
 
-Open `http://localhost:8000/api/health/` for the health response, `/api/docs/` for Swagger, and `/admin/` to create programmes and assign field officers. Use the Django account username and password in Expo.
-
-## Firebase migration
-
-The local export contains national IDs and phone numbers. Git ignores export JSON files. Keep the original file private. The scaffold's importer reads registrations from `farmers`, purchases from `offtakes`, animal health activities, fodder groups, and onboarding attendance. Other Firebase collections remain in the export for later migration. Existing Firebase login accounts and passwords require a separate provisioning workflow.
-
-Preview on Windows from `apps/api`:
-
-```powershell
-..\..\.venv\Scripts\python.exe manage.py import_firebase '..\..\genco-export-default-rtdb-export (1).json' --dry-run
-```
-
-The preview checks date parsing and programme presence. The supplied export has 23,658 registrations and 6,653 offtakes. One offtake has an unavailable event date and is skipped. To import into the database selected by the current settings, run the same command without `--dry-run`. The command reports aggregate counts. It keeps Firebase keys for reruns and reports records with unsupported dates or invalid required fields as skipped.
+Open `http://localhost:8000/api/health/` for the health response, `/api/docs/` for Swagger, and `/admin/` to create programmes and assign field officers. Set a unique email address for every account; the web dashboard and Expo app sign in with email and password.
 
 ## Sync and cache
 
@@ -68,23 +66,18 @@ Add PostgreSQL, Redis, and an API service. Set the API service root to `apps/api
 | Variable | Value |
 | --- | --- |
 | `DJANGO_SETTINGS_MODULE` | `config.settings.production` |
-| `DJANGO_SECRET_KEY` | A unique production secret |
+| `DJANGO_SECRET_KEY` | Unique random secret, at least 50 characters |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` |
 | `REDIS_URL` | `${{Redis.REDIS_URL}}` |
 | `CACHE_REDIS_URL` | Optional dedicated response-cache URL |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated browser origins if required |
-| `DJANGO_ALLOWED_HOSTS` | Optional comma-separated custom hostnames |
+| `DJANGO_ALLOWED_HOSTS` | Comma-separated production hostnames (required unless Railway supplies a public domain) |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | Comma-separated HTTPS origins for cookie-based browser requests |
+| `CORS_ALLOWED_ORIGINS` | Optional comma-separated HTTPS browser origins; same-origin dashboard access needs none |
+| `DATABASE_SSL_REQUIRE` | `True` (default); set `False` only for a private TLS-terminated database network |
+| `DJANGO_BEHIND_PROXY` | `True` (default) for Railway and other TLS-terminating proxies |
+| `DJANGO_SECURE_SSL_REDIRECT` | `True` (default) |
+| `DJANGO_HSTS_PRELOAD` | `True` (default; set `False` if every subdomain is not HTTPS-ready) |
 | `SENTRY_DSN` | Optional monitoring DSN |
 | `PORT`, `RAILWAY_PUBLIC_DOMAIN` | Provided by Railway |
 
-Use `volatile-lru` or `noeviction` for shared Redis. If the plugin's eviction policy cannot be set, provision a second Redis service and set `CACHE_REDIS_URL` to its URL. Set Expo's `EXPO_PUBLIC_API_URL` to the deployed HTTPS origin.
-
-### Importing the Firebase export on Railway
-
-From `apps/api`, link the Railway CLI to the API service and run:
-
-```powershell
-railway run python manage.py import_firebase '..\..\genco-export-default-rtdb-export (1).json'
-```
-
-The command runs on your local computer. Verify that the injected database URL is reachable from your computer. When Railway injects a private endpoint, use the PostgreSQL service's public proxy URL for this invocation. Use the target environment's settings and credentials.
+Production startup fails closed if the secret, database, Redis, or allowed host configuration is missing. It enables HTTPS redirects, secure cookies, HSTS, strict host validation, CSRF origin validation, a restrictive content-security policy, clickjacking protection, and JSON-only API rendering. Use `volatile-lru` or `noeviction` for shared Redis. If the plugin's eviction policy cannot be set, provision a second Redis service and set `CACHE_REDIS_URL` to its URL. Set Expo's `EXPO_PUBLIC_API_URL` to the deployed HTTPS origin.

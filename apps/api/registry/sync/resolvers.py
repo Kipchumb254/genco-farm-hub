@@ -14,7 +14,6 @@ from registry.models import (
     FarmerIdHistory,
     FarmerIdSequence,
     FodderGroup,
-    ImportedFarmer,
     Offtake,
     SyncReceipt,
 )
@@ -44,7 +43,7 @@ def serialize_identity(key):
     if connection.vendor == "postgresql":
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [key]
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (key,)
             )
 
 
@@ -216,7 +215,6 @@ def merge_farmers(source, target):
                     "county": row.county,
                     "location": row.location,
                     "client_id": str(row.client_id) if row.client_id else None,
-                    "firebase_key": row.firebase_key,
                     "details": row.details,
                 }
             )
@@ -225,7 +223,7 @@ def merge_farmers(source, target):
         else:
             row.farmer = target
             row.save(update_fields=["farmer", "updated_at"])
-    for model in (Offtake, Attendance, ImportedFarmer, FarmerIdHistory):
+    for model in (Offtake, Attendance, FarmerIdHistory):
         model.objects.filter(farmer=source).update(farmer=target)
     for model in (AnimalHealthActivity, FodderGroup):
         for group in model.objects.filter(farmers=source):

@@ -47,18 +47,12 @@ class FarmerIdHistory(models.Model):
     changed_at = models.DateTimeField(auto_now_add=True)
 
 
-class ImportedFarmer(models.Model):
-    firebase_key = models.CharField(max_length=255, unique=True)
-    farmer = models.ForeignKey(Farmer, on_delete=models.CASCADE)
-
-
 class Event(models.Model):
     programme = models.ForeignKey(Programme, on_delete=models.PROTECT)
     county = models.CharField(max_length=120, blank=True)
     location = models.CharField(max_length=150, blank=True)
     date = models.DateField()
     client_id = models.UUIDField(unique=True, null=True, blank=True)
-    firebase_key = models.CharField(max_length=255, unique=True, null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
     details = models.JSONField(default=dict, blank=True)
 
@@ -283,6 +277,30 @@ class OfftakePricing(models.Model):
     class Meta:
         verbose_name_plural = "offtake pricing"
 
+
+class DashboardRecord(models.Model):
+    """Flexible records used by the web dashboard's operational collections."""
+
+    collection = models.CharField(max_length=80, db_index=True)
+    data = models.JSONField(default=dict)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="dashboard_records",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("-updated_at", "-pk")
+        indexes = [
+            models.Index(
+                fields=("collection", "updated_at"),
+                name="registry_da_collect_06c4f8_idx",
+            )
+        ]
 
 class Attendance(Event):
     farmer = models.ForeignKey(Farmer, on_delete=models.CASCADE)

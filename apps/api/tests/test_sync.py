@@ -21,7 +21,11 @@ pytestmark = pytest.mark.django_db(transaction=True)
 
 
 def user_for(programme, username="fictional-agent"):
-    user = get_user_model().objects.create_user(username, password="fake-test-password")
+    user = get_user_model().objects.create_user(
+        username,
+        email=f"{username}@example.test",
+        password="fake-test-password",
+    )
     user.programmes.add(programme)
     return user
 
@@ -151,7 +155,7 @@ def test_scoped_read_and_etags(
     client = APIClient()
     token = client.post(
         "/api/auth/token/",
-        {"username": alice.username, "password": "fake-test-password"},
+        {"email": alice.email, "password": "fake-test-password"},
     ).json()
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {token['access']}")
     assert client.get("/api/auth/me/").status_code == 200

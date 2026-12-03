@@ -5,9 +5,7 @@ def mark_fodder_placeholders(apps, schema_editor):
     Registration = apps.get_model("registry", "Registration")
     Membership = apps.get_model("registry", "FodderGroup").farmers.through
     db = schema_editor.connection.alias
-    candidates = Registration.objects.using(db).filter(
-        client_id__isnull=True, firebase_key__isnull=True
-    )
+    candidates = Registration.objects.using(db).filter(client_id__isnull=True)
     for row in candidates.iterator(chunk_size=1000):
         if not isinstance(row.details, dict) or row.details.keys() != {
             "age", "subcounty", "ward"

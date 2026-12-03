@@ -2,15 +2,15 @@ services:
   db:
     image: postgres:16
     environment:
-      POSTGRES_DB: genco
-      POSTGRES_USER: genco
-      POSTGRES_PASSWORD: genco
+      POSTGRES_DB: ${POSTGRES_DB:-genco}
+      POSTGRES_USER: ${POSTGRES_USER:-genco}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-genco}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U genco -d genco"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -25,11 +25,14 @@ services:
       timeout: 3s
       retries: 20
   api:
-    build: apps/api
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.local
-      DATABASE_URL: postgresql://genco:genco@db:5432/genco
-      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://genco:genco@db:5432/genco}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
+      CACHE_REDIS_URL: ${DOCKER_CACHE_REDIS_URL:-redis://redis:6379/1}
     depends_on:
       db:
         condition: service_healthy

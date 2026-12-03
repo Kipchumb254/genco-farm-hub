@@ -14,7 +14,7 @@ class GencoUserAdmin(UserAdmin):
         *UserAdmin.add_fieldsets,
         (
             "Genco",
-            {"fields": ("first_name", "last_name", "phone", "role", "programmes", "assigned_counties")},
+            {"fields": ("email", "first_name", "last_name", "phone", "role", "programmes", "assigned_counties")},
         ),
     )
     filter_horizontal = (*UserAdmin.filter_horizontal, "programmes")
