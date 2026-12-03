@@ -6,7 +6,13 @@ export const outboxSchema = `CREATE TABLE IF NOT EXISTS outbox (
         client_id TEXT PRIMARY KEY, type TEXT NOT NULL, payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'pending', errors TEXT
-      );`;
+      );
+      CREATE TABLE IF NOT EXISTS sync_activity (type TEXT PRIMARY KEY, last_used TEXT NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS track_outbox_activity AFTER INSERT ON outbox
+      BEGIN
+        INSERT INTO sync_activity (type,last_used) VALUES (NEW.type,NEW.created_at)
+        ON CONFLICT(type) DO UPDATE SET last_used=excluded.last_used;
+      END;`;
 
 export async function enqueue(
   db: SQLite.SQLiteDatabase,
@@ -30,7 +36,14 @@ export async function batch(db: SQLite.SQLiteDatabase): Promise<Operation[]> {
     type: Operation["type"];
     payload_json: string;
   }>(
-    "SELECT client_id,type,payload_json FROM outbox WHERE status='pending' ORDER BY rowid LIMIT 50",
+    `WITH head AS (
+      SELECT rowid,type FROM outbox WHERE status='pending' ORDER BY rowid LIMIT 50
+    ), boundary AS (
+      SELECT MIN(rowid) AS first_row, MIN(CASE WHEN type='fuel.create' THEN rowid END) AS fuel_row FROM head
+    )
+    SELECT client_id,outbox.type,payload_json FROM outbox JOIN head ON outbox.rowid=head.rowid CROSS JOIN boundary
+    WHERE fuel_row IS NULL OR head.rowid < fuel_row OR (head.rowid=fuel_row AND head.rowid=first_row)
+    ORDER BY outbox.rowid`,
   );
   return rows.map(({ client_id, type, payload_json }) => ({
     client_id,
@@ -47,6 +60,24 @@ export async function applyResults(
   const queued = new Map(
     operations.map((operation) => [operation.client_id, operation]),
   );
+  function missingRecord(result: Result) {
+    switch (queued.get(result.client_id)?.type) {
+      case "fodder.enroll":
+        return !result.group_id;
+      case "fuel.create":
+      case "per_diem.create":
+        return !result.requisition_id;
+      case "training.create":
+        return !result.training_id;
+      case "fodder.update":
+        return !result.update_request_id;
+      case "farmer.update":
+        return !result.update_request_id &&
+          !(result.status === "duplicate_replay" && result.farmer_id && result.national_id);
+      default:
+        return !result.farmer_id || !result.national_id;
+    }
+  }
   if (
     results.length !== queued.size ||
     new Set(results.map((result) => result.client_id)).size !== queued.size ||
@@ -55,7 +86,7 @@ export async function applyResults(
         !queued.has(result.client_id) ||
         (result.status !== "rejected" &&
           !result.errors?.length &&
-          (!result.farmer_id || !result.national_id)),
+          missingRecord(result)),
     )
   ) {
     throw new Error("Invalid sync results.");
@@ -68,6 +99,18 @@ export async function applyResults(
         await tx.runAsync(
           "UPDATE outbox SET status='failed',errors=? WHERE client_id=?",
           JSON.stringify(result.errors ?? ["Operation rejected."]),
+          result.client_id,
+        );
+      } else if (
+        operation.type === "farmer.update" ||
+        operation.type === "fodder.update" ||
+        operation.type === "fodder.enroll" ||
+        operation.type === "training.create" ||
+        operation.type === "per_diem.create" ||
+        operation.type === "fuel.create"
+      ) {
+        await tx.runAsync(
+          "DELETE FROM outbox WHERE client_id=?",
           result.client_id,
         );
       } else if (result.farmer_id && result.national_id) {

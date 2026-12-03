@@ -10,7 +10,7 @@ from registry.models import PerDiemRequisition, Programme
 pytestmark = pytest.mark.django_db(transaction=True)
 
 
-def test_per_diem_uses_staff_details_and_requires_one_item_per_day():
+def test_per_diem_uses_staff_details_and_accepts_multiple_costs_on_a_trip_day():
     programme = Programme.objects.create(name="Test programme")
     users = get_user_model().objects
     user = users.create_user(
@@ -33,13 +33,13 @@ def test_per_diem_uses_staff_details_and_requires_one_item_per_day():
         },
         "end_date": "2026-12-03",
         "origin": "Lerata",
-        "destination": "Archer's Post",
+        "destination": "Isiolo",
         "purpose": "Field visit",
         "official_phone": "0700000000",
         "employee_name": "Untrusted name",
         "items": [
             {"date": "2026-12-02", "item": "Transport", "price": "2500"},
-            {"date": "2026-12-03", "item": "Meals", "price": "750.50"},
+            {"date": "2026-12-02", "item": "Meals", "price": "750.50"},
         ],
     }
 
@@ -56,7 +56,10 @@ def test_per_diem_uses_staff_details_and_requires_one_item_per_day():
     invalid = {
         **operation,
         "client_id": uuid4(),
-        "payload": {**payload, "items": payload["items"][:1]},
+        "payload": {
+            **payload,
+            "items": [{**payload["items"][0], "date": "2026-12-04"}],
+        },
     }
     assert submit(invalid)["status"] == "rejected"
     result = submit(operation)

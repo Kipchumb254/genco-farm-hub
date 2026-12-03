@@ -143,6 +143,12 @@ class FarmerUpdateRequestAdmin(admin.ModelAdmin):
             group = obj.fodder_group
             if "age" in obj.payload:
                 changes.append(("Farmer age", group.member_age(farmer.pk), obj.payload["age"]))
+            address = group.member_address(farmer.pk)
+            changes.extend(
+                (field.title(), address[field], value)
+                for field, value in obj.payload.get("geography", {}).items()
+                if field in address
+            )
         rows = format_html_join(
             "",
             "<tr><th scope='row'>{}</th><td>{}</td><td>{}</td></tr>",

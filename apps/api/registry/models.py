@@ -136,12 +136,26 @@ class FodderGroup(Event):
     def land_size(self):
         return self.details.get("total_acres", self.details.get("landSize"))
 
-    def member_age(self, farmer_id):
+    def member_details(self, farmer_id):
         return next(
-            (member.get("age") for member in self.details.get("members", [])
+            (member for member in self.details.get("members", [])
              if isinstance(member, dict) and member.get("farmer_id") == farmer_id),
-            None,
+            {},
         )
+
+    def member_age(self, farmer_id):
+        return self.member_details(farmer_id).get("age")
+
+    def member_address(self, farmer_id):
+        address = self.member_details(farmer_id).get("geography", {})
+        return {
+            key: address.get(key, default)
+            for key, default in {
+                "subcounty": self.details.get("subcounty", ""),
+                "ward": self.details.get("ward", ""),
+                "location": self.location,
+            }.items()
+        }
 
     @staticmethod
     def new_growing_cycle():

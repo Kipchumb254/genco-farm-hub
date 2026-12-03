@@ -17,16 +17,20 @@ export function useSessionRuntime() {
   const tokens = auth((state) => state.tokens);
   const profile = auth((state) => state.profile);
   const online = status((state) => state.online);
+  const [networkConnected, setNetworkConnected] = useState<boolean | null>(
+    null,
+  );
+  const [profileAttempt, setProfileAttempt] = useState(0);
+  const retryProfile = () => setProfileAttempt((attempt) => attempt + 1);
   const [foreground, setForeground] = useState(
     AppState.currentState === "active",
   );
 
   useEffect(() => {
     const unsub = NetInfo.addEventListener((state) => {
-      const connected =
-        state.isConnected === true && state.isInternetReachable !== false;
+      const connected = state.isConnected === true;
       onlineManager.setOnline(connected);
-      status.setState({ online: connected });
+      setNetworkConnected(connected);
     });
     const subscription = AppState.addEventListener("change", (state) =>
       setForeground(state === "active"),
@@ -43,28 +47,46 @@ export function useSessionRuntime() {
 
   useEffect(() => {
     focusManager.setFocused(foreground);
-    setAvailability(online, foreground);
-  }, [online, foreground]);
+    if (networkConnected === false) status.setState({ online: false });
+    setAvailability(foreground);
+  }, [networkConnected, foreground]);
 
   const hasTokens = !!tokens;
   useEffect(() => {
     if (!hasTokens) return;
     let cancelled = false;
+    const controller = new AbortController();
     async function restore() {
       try {
         const cached = await getSetting("profile");
-        if (!cancelled && cached && !auth.getState().profile)
+        if (
+          !cancelled &&
+          cached &&
+          !auth.getState().profile &&
+          auth.getState().tokens
+        )
           auth.setState({ profile: JSON.parse(cached) });
-        if (online && foreground) {
-          const current = await api<Profile>("/api/auth/me/");
+      } catch {
+        // The server can restore the account even if the local cache cannot be read.
+      }
+
+      if (cancelled || !auth.getState().tokens) return;
+      const deadline = setTimeout(() => controller.abort(), 10_000);
+      try {
+        if (foreground) {
+          const current = await api<Profile>("/api/auth/me/", {
+            signal: controller.signal,
+          });
           if (!cancelled && auth.getState().tokens) {
-            await setSetting("profile", JSON.stringify(current));
+            status.setState({ online: true });
             auth.setState({ profile: current });
+            await setSetting("profile", JSON.stringify(current));
           }
         }
       } catch {
-        // Retain the locally cached profile until connectivity returns.
+        // Retain cached account information when the API is unavailable.
       } finally {
+        clearTimeout(deadline);
         if (!cancelled && auth.getState().tokens)
           auth.setState({ profileLoaded: true });
       }
@@ -72,13 +94,14 @@ export function useSessionRuntime() {
     void restore();
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [hasTokens, online, foreground]);
+  }, [hasTokens, networkConnected, foreground, profileAttempt]);
 
   useEffect(() => {
     if (profile) requestSync();
   }, [profile]);
-  return { foreground, online };
+  return { foreground, online, retryProfile };
 }
 
 export function useEvents(enabled: boolean) {

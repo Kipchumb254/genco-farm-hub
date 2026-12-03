@@ -11,33 +11,33 @@ import type { Delta, Operation, Result } from "./types";
 export const status = create<{
   online: boolean;
   pending: number;
-  failed: number;
-  errors: string[];
+  recent: { type: Operation["type"]; pending: number; failed: number; hasDuplicate: boolean }[];
   saveData: boolean;
   socket: "offline" | "connecting" | "connected" | "retrying";
 }>(() => ({
   online: false,
   pending: 0,
-  failed: 0,
-  errors: [],
+  recent: [],
   saveData: true,
   socket: "offline",
 }));
 
+auth.subscribe(({ profile }, previous) => {
+  const scope = profile ? profileScope(profile) : null;
+  const prior = previous.profile ? profileScope(previous.profile) : null;
+  if (scope !== prior) status.setState({ pending: 0, recent: [] });
+});
+
 let active = false;
 let running = false;
+let currentRun: Promise<void> | undefined;
 let requested = false;
 let failures = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function isCurrent(profile: Profile) {
   const current = auth.getState().profile;
-  return (
-    !!current &&
-    profileScope(current) === profileScope(profile) &&
-    active &&
-    status.getState().online
-  );
+  return !!current && profileScope(current) === profileScope(profile) && active;
 }
 
 export async function pullFarmers(profile: Profile) {
@@ -54,6 +54,7 @@ export async function pullFarmers(profile: Profile) {
     if (since) params.set("updated_since", since);
     if (cursor) params.set("cursor", cursor);
     const page: Delta = await api<Delta>(`/api/v1/farmers/?${params}`);
+    status.setState({ online: true });
     if (!isCurrent(profile)) return;
     await db.withExclusiveTransactionAsync(async (tx) => {
       for (const id of page.deleted_ids)
@@ -79,28 +80,44 @@ export async function pullFarmers(profile: Profile) {
 
 async function refreshCounts(profile: Profile) {
   const db = await storage(profile);
-  const rows = await db.getAllAsync<{ status: string; total: number }>(
-    "SELECT status,COUNT(*) AS total FROM outbox GROUP BY status",
+  const rows = await db.getAllAsync<{
+    status: string;
+    type: Operation["type"];
+    total: number;
+    has_duplicate: number;
+  }>(
+    `SELECT status,type,COUNT(*) AS total,
+      MAX(CASE WHEN errors LIKE '%A farmer with these details has already been enrolled.%' THEN 1 ELSE 0 END) AS has_duplicate
+      FROM outbox GROUP BY status,type`,
   );
-  const failures = await db.getAllAsync<{ errors: string }>(
-    "SELECT errors FROM outbox WHERE status='failed' ORDER BY rowid DESC LIMIT 5",
+  const recent = await db.getAllAsync<{ type: Operation["type"] }>(
+    `SELECT type FROM (
+      SELECT type,last_used FROM sync_activity
+      UNION ALL SELECT type,created_at FROM outbox
+    ) GROUP BY type ORDER BY MAX(last_used) DESC LIMIT 3`,
   );
   if (
     auth.getState().profile &&
     profileScope(auth.getState().profile!) === profileScope(profile)
   ) {
+    const pending = rows.filter((row) => row.status === "pending");
     status.setState({
-      pending: rows.find((row) => row.status === "pending")?.total ?? 0,
-      failed: rows.find((row) => row.status === "failed")?.total ?? 0,
-      errors: failures.flatMap((row) => JSON.parse(row.errors) as string[]),
+      pending: pending.reduce((total, row) => total + row.total, 0),
+      recent: recent.map(({ type }) => ({
+        type,
+        pending: pending.find((row) => row.type === type)?.total ?? 0,
+        hasDuplicate: rows.some((row) => row.type === type && row.status === "failed" && row.has_duplicate === 1),
+        failed:
+          rows.find((row) => row.type === type && row.status === "failed")
+            ?.total ?? 0,
+      })),
     });
   }
 }
 
-export function setAvailability(online: boolean, foreground: boolean) {
+export function setAvailability(foreground: boolean) {
   active = foreground;
-  status.setState({ online });
-  if (active && online) requestSync();
+  if (active) requestSync();
   else clearTimeout(timer);
 }
 
@@ -109,21 +126,49 @@ export async function saveOperation(
   type: Operation["type"],
   payload: Operation["payload"],
 ) {
-  const id = await enqueue(
-    await storage(profile),
-    type,
-    payload,
-    Crypto.randomUUID(),
-  );
-  await refreshCounts(profile);
+  const db = await storage(profile);
+  const id = await enqueue(db, type, payload, Crypto.randomUUID());
+  if (!isCurrent(profile)) {
+    await refreshCounts(profile);
+    return false;
+  }
   requestSync();
-  return id;
+  if (
+    type !== "farmer.upsert" &&
+    type !== "offtake.create" &&
+    type !== "farmer.update" &&
+    type !== "fodder.enroll" &&
+    type !== "fodder.update" &&
+    type !== "training.create" &&
+    type !== "per_diem.create" &&
+    type !== "fuel.create"
+  )
+    return false;
+
+  // A concurrent run may already have queried its batch when this entry was saved.
+  let delivery = currentRun;
+  while (delivery) {
+    await delivery;
+    const row = await db.getFirstAsync<{
+      status: string;
+      errors: string | null;
+    }>("SELECT status,errors FROM outbox WHERE client_id=?", id);
+    if (!row) return true;
+    if (row.status === "failed") {
+      const errors = row.errors ? (JSON.parse(row.errors) as string[]) : [];
+      throw new Error(errors.join(" ") || "The server rejected this entry.");
+    }
+    if (delivery === currentRun) break;
+    delivery = currentRun;
+  }
+  return false;
 }
 
 export function requestSync() {
   requested = true;
   clearTimeout(timer);
-  if (!running) void run();
+  if (!running) currentRun = run();
+  return currentRun;
 }
 
 async function run() {
@@ -151,10 +196,18 @@ async function run() {
         );
       const options = jsonPost({ device_id: deviceId, operations });
       options.headers = { ...options.headers, "X-Device-ID": deviceId };
-      const { results } = await api<{ results: Result[] }>(
-        "/api/v1/sync/",
-        options,
-      );
+      const controller = new AbortController();
+      const deadline = setTimeout(() => controller.abort(), 15_000);
+      const { results } = await api<{ results: Result[] }>("/api/v1/sync/", {
+        ...options,
+        signal: controller.signal,
+      })
+        .catch((error) => {
+          status.setState({ online: false });
+          throw error;
+        })
+        .finally(() => clearTimeout(deadline));
+      status.setState({ online: true });
       await applyResults(db, operations, results);
       sent = true;
       await refreshCounts(profile);

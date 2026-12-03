@@ -187,6 +187,7 @@ def test_imported_fodder_member_update_only_applies_after_admin_approval():
             "field_context": field_context(programme),
             "name": "Fictional Revised Fodder Member",
             "age": 35,
+            "geography": {"subcounty": "Samburu East", "ward": "Waso", "location": "Laresoro"},
         },
     }
     device = uuid4()
@@ -225,10 +226,23 @@ def test_imported_fodder_member_update_only_applies_after_admin_approval():
     assert approved["farmer"]["name"] == "Fictional Revised Fodder Member"
     assert approved["fodder"]["total_acres"] == "8.5"
     assert approved["fodder"]["age"] == "35"
+    assert approved["fodder"]["subcounty"] == "Samburu East"
+    assert approved["fodder"]["ward"] == "Waso"
+    assert approved["fodder"]["location"] == "Laresoro"
     assert approved["update_status"] == "approved"
     group.refresh_from_db()
     assert group.details["landSize"] == "8.5"
     assert group.details["totalAcresPasture"] == "4"
+    assert group.location == "Lerata"
+    request_id = result["update_request_id"]
+    request_delete = reverse("admin:registry_farmerupdaterequest_delete", args=[request_id])
+    assert admin_client.get(request_delete).status_code == 403
+    group_delete = reverse("admin:registry_foddergroup_delete", args=[group.pk])
+    assert b'Yes, I' in admin_client.get(group_delete).content
+    assert admin_client.post(group_delete, {"post": "yes"}).status_code == 302
+    assert not FodderGroup.objects.filter(pk=group.pk).exists()
+    assert not FarmerUpdateRequest.objects.filter(pk=request_id).exists()
+    assert Farmer.objects.filter(pk=farmer.pk).exists()
     assert not Registration.objects.filter(farmer=farmer).exists()
 
 

@@ -94,3 +94,72 @@ test("replays update the farmer cache and failed operations retain errors", asyn
   );
   sqlite.close();
 });
+
+test("a replayed fodder group clears its outbox entry without a farmer ID", async () => {
+  const { db, sqlite } = database();
+  await enqueue(db, "fodder.enroll", { name: "Fictional Group" }, "group");
+  const operations = await batch(db);
+  await applyResults(db, operations, [
+    { client_id: "group", status: "duplicate_replay", group_id: 7 },
+  ]);
+  assert.deepEqual(await batch(db), []);
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS total FROM farmers_cache").get()?.total,
+    0,
+  );
+  sqlite.close();
+});
+test("a synced training clears its outbox entry without a farmer ID", async () => {
+  const { db, sqlite } = database();
+  await enqueue(
+    db,
+    "training.create",
+    { topic: "Pasture management" },
+    "training",
+  );
+  const operations = await batch(db);
+  await applyResults(db, operations, [
+    { client_id: "training", status: "created", training_id: 3 },
+  ]);
+  assert.deepEqual(await batch(db), []);
+  sqlite.close();
+});
+
+test("a farmer update request clears the outbox without changing the farmer cache", async () => {
+  const { db, sqlite } = database();
+  await enqueue(db, "farmer.update", { national_id: "00004321" }, "update");
+  await applyResults(db, await batch(db), [
+    { client_id: "update", status: "created", farmer_id: 4, update_request_id: 7 },
+  ]);
+  assert.deepEqual(await batch(db), []);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS total FROM farmers_cache").get()?.total, 0);
+  sqlite.close();
+});
+
+test("large fuel attachments are sent alone without changing outbox order", async () => {
+  const { db, sqlite } = database();
+  await enqueue(db, "per_diem.create", {}, "before");
+  await enqueue(db, "fuel.create", { receipt: "test" }, "fuel");
+  await enqueue(db, "per_diem.create", {}, "after");
+  const before = await batch(db);
+  assert.deepEqual(
+    before.map((operation) => operation.client_id),
+    ["before"],
+  );
+  await applyResults(db, before, [
+    { client_id: "before", status: "created", requisition_id: 1 },
+  ]);
+  const attachment = await batch(db);
+  assert.deepEqual(
+    attachment.map((operation) => operation.client_id),
+    ["fuel"],
+  );
+  await applyResults(db, attachment, [
+    { client_id: "fuel", status: "created", requisition_id: 2 },
+  ]);
+  assert.deepEqual(
+    (await batch(db)).map((operation) => operation.client_id),
+    ["after"],
+  );
+  sqlite.close();
+});

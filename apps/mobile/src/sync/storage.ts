@@ -1,7 +1,6 @@
 import * as SQLite from "expo-sqlite";
 
 import type { Profile } from "../store/auth";
-import type { Farmer } from "./types";
 import { outboxSchema } from "./outbox";
 
 const settings = SQLite.openDatabaseAsync("genco-settings.db").then(
@@ -67,10 +66,17 @@ export function storage(profile: Profile) {
   return databases.get(scope)!;
 }
 
-export async function findFarmer(db: SQLite.SQLiteDatabase, value: string) {
-  const normalized = value.replace(/\s/g, "").toUpperCase();
-  return db.getFirstAsync<Farmer>(
-    "SELECT farmer_id AS id, national_id, name, phone, updated_at FROM farmers_cache WHERE national_id = ?",
-    normalized,
+export async function findEnrollmentDuplicate(
+  db: SQLite.SQLiteDatabase,
+  id: string,
+  phone: string,
+) {
+  return db.getFirstAsync<{ found: number }>(
+    `SELECT 1 AS found FROM outbox
+      WHERE type = 'farmer.upsert' AND status = 'pending'
+        AND (json_extract(payload_json, '$.national_id') = NULLIF(?, '')
+          OR json_extract(payload_json, '$.phone') = NULLIF(?, ''))
+     LIMIT 1`,
+    id, phone,
   );
 }

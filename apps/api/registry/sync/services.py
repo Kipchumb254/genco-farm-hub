@@ -3,7 +3,6 @@ import binascii
 import json
 import re
 from collections import Counter
-from datetime import timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from uuid import UUID
 
@@ -375,14 +374,16 @@ def create_per_diem(payload, user, client_id):
         trip[key] = value.strip()
 
     items = payload.get("items")
-    if not isinstance(items, list) or len(items) != duration:
-        raise ValueError("Enter one cost item for each day of the trip.")
+    if not isinstance(items, list) or not items:
+        raise ValueError("Enter at least one cost item for the trip.")
     total = Decimal("0.00")
     breakdown = []
-    for offset, item in enumerate(items):
-        date = (fields["date"] + timedelta(days=offset)).isoformat()
-        if not isinstance(item, dict) or item.get("date") != date:
-            raise ValueError("The cost breakdown must cover each trip date in order.")
+    for item in items:
+        value = item.get("date") if isinstance(item, dict) else None
+        day = parse_date(value) if isinstance(value, str) else None
+        if day is None or not fields["date"] <= day <= end_date:
+            raise ValueError("Each cost date must be within the trip dates.")
+        date = day.isoformat()
         label, price = item.get("item"), item.get("price")
         if not isinstance(label, str) or not label.strip() or len(label.strip()) > 200:
             raise ValueError(f"Enter a cost item for {date}.")
@@ -403,7 +404,7 @@ def create_per_diem(payload, user, client_id):
         employee_name=user.get_full_name() or user.username,
         official_phone=official_phone,
         end_date=end_date,
-        items=breakdown,
+        items=sorted(breakdown, key=lambda item: item["date"]),
         total=total,
         client_id=client_id,
         details=geography,
@@ -715,7 +716,7 @@ def update_farmer(payload, user, *, submit=False, submitted_by=None):
 def update_fodder_farmer(payload, user, *, submit=False, submitted_by=None):
     if payload.keys() - {
         "field_context", "farmer_id", "fodder_group_id", "farmer_updated_at",
-        "fodder_updated_at", "name", "gender", "national_id", "phone", "age",
+        "fodder_updated_at", "name", "gender", "national_id", "phone", "age", "geography",
     }:
         raise ValueError("Fodder updates are limited to farmer details. Group land size cannot be changed here.")
     fields, _ = field_context(payload.get("field_context"), user)
@@ -745,7 +746,16 @@ def update_fodder_farmer(payload, user, *, submit=False, submitted_by=None):
     age = payload.get("age")
     if has_age and (type(age) is not int or not 0 <= age <= 130):
         raise ValueError("Enter a valid age for the fodder farmer.")
-    if not (person or identity_changed or has_age):
+    address = {}
+    if "geography" in payload:
+        address = payload["geography"]
+        if not isinstance(address, dict) or address.keys() != {"subcounty", "ward", "location"}:
+            raise ValueError("Select a subcounty, ward, and location for the farmer.")
+        address_fields, normalized = field_context(
+            {**address, "county": group.county, "programme_id": group.programme_id}, user
+        )
+        address = {**normalized, "location": address_fields["location"].strip()}
+    if not (person or identity_changed or has_age or address):
         raise ValueError("Change a farmer detail before submitting.")
     if submit:
         proposal = FarmerUpdateRequest.objects.create(
@@ -756,17 +766,16 @@ def update_fodder_farmer(payload, user, *, submit=False, submitted_by=None):
         }
 
     save_farmer_identity(farmer, person, identity, identity_changed)
-    if has_age:
+    if has_age or address:
         members = group.details.setdefault("members", [])
-        member = next(
-            (entry for entry in members if isinstance(entry, dict) and entry.get("farmer_id") == farmer_id),
-            None,
-        )
-        if member is None:
-            members.append({"farmer_id": farmer_id, "age": age})
-        else:
+        member = group.member_details(farmer_id)
+        if not member:
+            member = {"farmer_id": farmer_id}
+            members.append(member)
+        if has_age:
             member["age"] = age
-    if has_age:
+        if address:
+            member["geography"] = address
         group.save(update_fields=["details", "updated_at"])
     programme_event(group.programme_id, "farmer.updated", farmer.pk)
 

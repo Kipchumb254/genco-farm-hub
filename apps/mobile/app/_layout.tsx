@@ -3,18 +3,19 @@ import { QueryClient, useQuery } from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { Stack } from "expo-router";
 import { useEffect, useMemo } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { SafeAreaProvider } from "react-native-safe-area-context";
+import { ActivityIndicator, Pressable, StatusBar, Text } from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { api } from "../src/api/client";
-import { styles } from "../src/components/theme";
+import { loadTheme, useTheme } from "../src/components/theme";
 import { useEvents, useSessionRuntime } from "../src/hooks/session";
 import { auth, loadSession, setTokens, type Profile } from "../src/store/auth";
 import { status } from "../src/sync/runner";
 import { profileScope, setSetting, storage } from "../src/sync/storage";
 
 function Routes() {
-  const { foreground, online } = useSessionRuntime();
+  const { styles } = useTheme();
+  const { foreground, online, retryProfile } = useSessionRuntime();
   const { ready, tokens, profile, profileLoaded } = auth();
   const saveData = status((state) => state.saveData);
   useEvents(!!profile && !!tokens && foreground && online && !saveData);
@@ -28,14 +29,31 @@ function Routes() {
     return <ActivityIndicator accessibilityLabel="Loading session" />;
   if (tokens && !profile)
     return (
-      <View style={styles.screen}>
-        <Text style={styles.body}>
-          Connect to the internet to load your account.
+      <SafeAreaView style={styles.screen}>
+        <Text accessibilityRole="header" style={styles.label}>
+          Could not load your account
         </Text>
-        <Pressable style={styles.button} onPress={() => void setTokens(null)}>
-          <Text style={styles.buttonLabel}>Back to sign in</Text>
+        <Text style={styles.body}>
+          The app could not reach the Genco account server. Check that Django is
+          running and your device can reach it, then try again.
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          style={styles.button}
+          onPress={() => {
+            auth.setState({ profileLoaded: false });
+            retryProfile();
+          }}
+        >
+          <Text style={styles.buttonLabel}>Try again</Text>
         </Pressable>
-      </View>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => void setTokens(null)}
+        >
+          <Text style={styles.label}>Back to sign in</Text>
+        </Pressable>
+      </SafeAreaView>
     );
   return (
     <Stack>
@@ -86,6 +104,7 @@ function queryStorage(profile: Profile | null) {
 }
 
 export default function RootLayout() {
+  const { mode } = useTheme();
   const profile = auth((state) => state.profile);
   const scope = profile ? profileScope(profile) : "signed-out";
   const client = useMemo(() => {
@@ -103,10 +122,14 @@ export default function RootLayout() {
     [profile],
   );
   useEffect(() => {
+    void loadTheme().catch(() => undefined);
     void loadSession().catch(() => setSetting("profile", null));
   }, []);
   return (
     <SafeAreaProvider>
+      <StatusBar
+        barStyle={mode === "dark" ? "light-content" : "dark-content"}
+      />
       <PersistQueryClientProvider
         key={scope}
         client={client}

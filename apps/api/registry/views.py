@@ -325,6 +325,7 @@ class FodderSearchDetails(serializers.ModelSerializer):
     name = serializers.SerializerMethodField()
     subcounty = serializers.SerializerMethodField()
     ward = serializers.SerializerMethodField()
+    location = serializers.SerializerMethodField()
     total_acres = serializers.CharField(source="land_size", allow_null=True)
     age = serializers.SerializerMethodField()
 
@@ -332,10 +333,13 @@ class FodderSearchDetails(serializers.ModelSerializer):
         return str(group.details.get("name") or "")
 
     def get_subcounty(self, group) -> str:
-        return str(group.details.get("subcounty") or "")
+        return str(group.member_address(self.context["farmer_id"])["subcounty"] or "")
 
     def get_ward(self, group) -> str:
-        return str(group.details.get("ward") or "")
+        return str(group.member_address(self.context["farmer_id"])["ward"] or "")
+
+    def get_location(self, group) -> str:
+        return str(group.member_address(self.context["farmer_id"])["location"] or "")
 
     def get_age(self, group) -> str | None:
         age = group.member_age(self.context["farmer_id"])
