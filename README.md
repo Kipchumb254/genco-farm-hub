@@ -45,6 +45,8 @@ npm.cmd run mobile
 
 The example API URL reaches the host from an Android emulator at `10.0.2.2`. Use `http://localhost:8000` for an iOS simulator. For a physical phone, set `EXPO_PUBLIC_API_URL` in `mobile/.env` to the computer's LAN address, for example `http://192.168.1.10:8000`, and connect both devices to the same network. Allow TCP 8000 through the host firewall if prompted. Use the matching Expo Go or a development build for SDK 58. Local HTTP on Android development builds may require cleartext traffic to be enabled in their native configuration.
 
+For the deployed mobile app, set `EXPO_PUBLIC_API_URL=https://genco-farm-hub-production.up.railway.app` in `mobile/.env` before creating the Expo build.
+
 Open `http://localhost:8000/api/health/` for the health response, `/api/docs/` for Swagger, and `/admin/` to create programmes and assign field officers. Set a unique email address for every account; the web dashboard and Expo app sign in with email and password.
 
 ## Sync and cache
