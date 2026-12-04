@@ -2,13 +2,10 @@ from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-import environ
+from config.environment import env, load_environment
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-env = environ.Env()
-for file in (BASE_DIR / ".env", BASE_DIR.parent.parent / ".env"):
-    if file.exists():
-        env.read_env(file)
+load_environment()
 
 INSTALLED_APPS = [
     "daphne",

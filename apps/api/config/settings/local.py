@@ -1,6 +1,7 @@
 from .base import *  # noqa: F403
 from .base import BASE_DIR, env
 
+ENVIRONMENT = "local"
 DEBUG = True
 SECRET_KEY = env(
     "DJANGO_SECRET_KEY", default="genco-local-development-only-do-not-deploy-123456789"

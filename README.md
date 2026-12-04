@@ -61,7 +61,7 @@ Run `npm.cmd run typecheck`, `npm.cmd run lint`, and `npm.cmd test` from the roo
 
 ## Railway
 
-Add PostgreSQL, Redis, and an API service. Set the API service root to `apps/api`. Set the builder to Dockerfile, the pre-deploy command to `python manage.py migrate --noinput`, and the health check to `/api/health/` with a 60-second timeout. The Dockerfile builds admin static files and starts Daphne. The included TOML records the requested legacy configuration for reference. Configure these settings in the dashboard for a new service. [Railway configuration docs](https://docs.railway.com/config-as-code)
+Add PostgreSQL, Redis, and an API service. Leave the service root directory at the repository root (`/`): the Dockerfile builds both `apps/api` and `apps/web-frontend`. The root `railway.toml` selects `apps/api/Dockerfile`, runs migrations before deploy, and configures the health check. Do not set the root to `apps/api`, or Docker cannot copy the dashboard files. [Railway configuration docs](https://docs.railway.com/config-as-code)
 
 | Variable | Value |
 | --- | --- |
@@ -81,3 +81,5 @@ Add PostgreSQL, Redis, and an API service. Set the API service root to `apps/api
 | `PORT`, `RAILWAY_PUBLIC_DOMAIN` | Provided by Railway |
 
 Production startup fails closed if the secret, database, Redis, or allowed host configuration is missing. It enables HTTPS redirects, secure cookies, HSTS, strict host validation, CSRF origin validation, a restrictive content-security policy, clickjacking protection, and JSON-only API rendering. Use `volatile-lru` or `noeviction` for shared Redis. If the plugin's eviction policy cannot be set, provision a second Redis service and set `CACHE_REDIS_URL` to its URL. Set Expo's `EXPO_PUBLIC_API_URL` to the deployed HTTPS origin.
+
+The root `.env` may keep unprefixed local and production values in `[local]` and `[production]` sections. The active `DJANGO_SETTINGS_MODULE` selects the relevant section. Railway does not include `.env` in its image; configure its Variables tab with the unprefixed names in the table above.

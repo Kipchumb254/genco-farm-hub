@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from .base import *  # noqa: F403
 from .base import REDIS_URL, env
 
+ENVIRONMENT = "production"
+
 
 def required(name):
     value = env(name, default="").strip()
