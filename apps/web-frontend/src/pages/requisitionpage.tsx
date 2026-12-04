@@ -2597,7 +2597,7 @@ const RequisitionsPage = () => {
                 <div className="pb-10 flex-1 ml-10 mr-10">
                   <div className="flex flex-col items-center justify-center">
                       <div className="w-[260px] m-0 p-0 mb-4">
-                        <img src="/img/logo.png" alt="Logo" className="w-full" />
+                        <img src={`${import.meta.env.BASE_URL}img/logo.png`} alt="Logo" className="w-full" />
                       </div>
                       <h1 className="font-times text-2xl font-bold uppercase tracking-tight leading-tight mb-2">
                         {viewingRecord.type === "fuel and Service"

@@ -7,6 +7,8 @@ import { Label } from "@/components/ui/label";
 import { Eye, EyeOff, Mail, Lock } from "lucide-react";
 import { getLandingRouteForRole } from "@/contexts/authhelper";
 
+const staticAsset = (path: string) => `${import.meta.env.BASE_URL}${path}`;
+
 const Auth = () => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -96,7 +98,7 @@ const Auth = () => {
       <div
         className="absolute inset-0"
         style={{
-          backgroundImage: "url('./img/bg-img.png')",
+          backgroundImage: `url(${staticAsset("img/bg-img.png")})`,
           backgroundPosition: "center",
           backgroundRepeat: "no-repeat",
           backgroundSize: "cover",
@@ -126,8 +128,8 @@ const Auth = () => {
                   style={{ width: '70px', height: '70px' }}
                 >
                   <img 
-                    src="./img/logo.png" 
-                    alt="Clean Page Laundry Logo" 
+                    src={staticAsset("img/logo.png")}
+                    alt="GenCo logo"
                     className="w-full h-full rounded-full object-contain"
                   />
                 </div>

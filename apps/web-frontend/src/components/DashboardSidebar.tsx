@@ -206,7 +206,7 @@ export function DashboardSidebar() {
       <SidebarHeader className="border-b border-orange-500 bg-green-700 p-2">
         <div className="flex items-center gap-2 p-1.5">
           <div className="flex h-8 w-8 items-center justify-center rounded-full bg-white/20 shadow backdrop-blur">
-            <img src="/img/logo.png" className="h-8 w-8 rounded-full object-cover" alt="GenCo Logo" />
+            <img src={`${import.meta.env.BASE_URL}img/logo.png`} className="h-8 w-8 rounded-full object-cover" alt="GenCo Logo" />
           </div>
           {!collapsed && (
             <div className="truncate">
