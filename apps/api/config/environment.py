@@ -7,7 +7,9 @@ import environ
 
 
 API_DIR = Path(__file__).resolve().parents[1]
-WORKSPACE_DIR = API_DIR.parents[1]
+# Locally the API lives at <workspace>/apps/api; in the production image it is
+# copied directly to /app. Do not assume both parent directories exist.
+WORKSPACE_DIR = API_DIR.parents[1] if len(API_DIR.parents) > 1 else API_DIR
 env = environ.Env()
 
 
