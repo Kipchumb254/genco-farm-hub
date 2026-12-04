@@ -18,7 +18,7 @@ COPY --from=dependencies /opt/venv /opt/venv
 COPY apps/api/ .
 COPY --from=dashboard /workspace/apps/api/dashboard_dist ./dashboard_dist
 ARG COLLECTSTATIC_SECRET_KEY=build-only-collectstatic-key-never-used-at-runtime-123456789
-RUN DJANGO_SECRET_KEY=$COLLECTSTATIC_SECRET_KEY DATABASE_URL=postgresql://build:build@localhost/build REDIS_URL=redis://localhost:6379 python manage.py collectstatic --noinput \
+RUN DJANGO_SECRET_KEY=$COLLECTSTATIC_SECRET_KEY DJANGO_ALLOWED_HOSTS=build.local DATABASE_URL=postgresql://build:build@localhost/build REDIS_URL=redis://localhost:6379 python manage.py collectstatic --noinput \
     && useradd --system --uid 10001 genco && chown -R genco /app
 USER genco
 EXPOSE 8000
